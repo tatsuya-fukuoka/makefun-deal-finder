@@ -16,13 +16,41 @@
 // Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 
-import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { buildDossier } from './vendor/makefun-frontend.ts';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const out = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+
+// Pre-flight: refuse to hand in a site that cannot possibly work. The page must exist, and the deals module must load
+// and export a non-empty `deals` array, otherwise the finder would open to an empty list.
+async function preflight(): Promise<void> {
+  const problems: string[] = [];
+  const indexPath = join(here, 'app', 'index.html');
+  if (!existsSync(indexPath)) problems.push(`missing ${indexPath}`);
+
+  const dataPath = join(here, 'app', 'data.js');
+  if (!existsSync(dataPath)) {
+    problems.push(`missing ${dataPath}`);
+  } else {
+    try {
+      const mod = await import(pathToFileURL(dataPath).href);
+      if (!Array.isArray(mod.deals)) problems.push('app/data.js does not export a `deals` array');
+      else if (mod.deals.length === 0) problems.push('app/data.js parsed, but `deals` is empty (need at least one deal)');
+    } catch (err) {
+      problems.push(`app/data.js failed to parse: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  if (problems.length > 0) {
+    console.error(`Pre-flight check failed, nothing was handed in:\n${problems.map((p) => `  - ${p}`).join('\n')}`);
+    process.exit(1);
+  }
+}
+
+await preflight();
 
 mkdirSync(out, { recursive: true });
 cpSync(join(here, 'app'), join(out, 'app'), { recursive: true });
@@ -36,3 +64,15 @@ writeFileSync(
   join(out, 'dossier.json'),
   buildDossier(out, { text_max_bytes: 163840, screenshots: { max: 4, max_bytes: 262144 }, app_max_files: 993, app_max_bytes: 16777216 }),
 );
+
+// One-line hand-in summary, counted from what is actually on disk in the output directory.
+function countFiles(dir: string): number {
+  let n = 0;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    n += entry.isDirectory() ? countFiles(join(dir, entry.name)) : 1;
+  }
+  return n;
+}
+const copied = countFiles(join(out, 'app')) + countFiles(join(out, 'screenshots'));
+const dossierBytes = statSync(join(out, 'dossier.json')).size;
+console.log(`Handed in ${copied} files (app + screenshots); dossier.json is ${dossierBytes} bytes.`);
